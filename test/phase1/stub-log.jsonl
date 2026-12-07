@@ -1,0 +1,5 @@
+{"argv":["-p","--input-format","stream-json","--output-format","stream-json","--verbose","--include-partial-messages","--permission-prompt-tool","stdio","--permission-mode","default","--allow-dangerously-skip-permissions"],"hasClaudeConfigDir":false,"leaked":[],"pid":53132}
+{"control":"initialize"}
+{"user":"ui"}
+{"control":"get_skills_dialog"}
+{"control":"get_context_usage"}
