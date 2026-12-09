@@ -439,6 +439,25 @@ await test("8 restart the sidecar on the same state dir: same slot resumes with 
   return `argv ${argv.slice(argv.indexOf("--permission-mode")).join(" ")}`;
 });
 
+await test("8b a new slot starts with the last picked model, effort, mode and output style (prefs.json)", async () => {
+  const prefs = JSON.parse(fs.readFileSync(path.join(STATE_DIR, "prefs.json"), "utf8"));
+  assert.ok(prefs.model && prefs.effort && prefs.permissionMode && prefs.outputStyle, JSON.stringify(prefs));
+  const c = globalThis.c;
+  const before = jsonl(ARGV).length;
+  const conv = await c.open("slotNew", WORK);
+  assert.equal(conv.permissionMode, prefs.permissionMode);
+  assert.equal(conv.effort, prefs.effort);
+  assert.equal(conv.outputStyle, prefs.outputStyle);
+  await until(() => jsonl(ARGV).length === before + 1, 3000, "spawn");
+  const argv = jsonl(ARGV).at(-1).argv;
+  const flag = (f) => argv[argv.indexOf(f) + 1];
+  assert.equal(flag("--permission-mode"), prefs.permissionMode);
+  assert.equal(flag("--effort"), prefs.effort);
+  assert.equal(flag("--model"), prefs.model);
+  assert.ok(!argv.includes("--resume"), "a new slot starts a new session");
+  return `prefs ${JSON.stringify(prefs)}`;
+});
+
 await test("9 ASCII-only wire lines", async () => {
   for (const cl of [a, b, globalThis.c]) assert.equal(cl.nonAscii, 0);
   assert.ok(a.msgs.some((m) => JSON.stringify(m).includes("\u00b7")), "non-ASCII text did travel, escaped");

@@ -24,9 +24,11 @@ export function isDir(p) {
 
 // One claude process per conversation; the first turn of a new process costs a full cache build.
 export class Conversation {
-  // saved: the convs.json entry this conversation is restored from, if any.
-  constructor({ id, slot = null, cwd, emit, saved = {} }) {
+  // saved: the convs.json entry this conversation is restored from, if any (a new one gets prefs.json).
+  // onChoice({key: value}): the person picked a model, effort, mode or output style (server.mjs keeps it).
+  constructor({ id, slot = null, cwd, emit, saved = {}, onChoice = () => {} }) {
     this.id = id;
+    this.onChoice = onChoice;
     this.slot = slot;
     this.cwd = cwd;
     this.emit = emit;
@@ -181,6 +183,7 @@ export class Conversation {
     this.ensure();
     const r = await this.control({ subtype: "set_model", model });
     this.patchMeta({ model });
+    this.onChoice({ model });
     return r;
   }
 
@@ -189,6 +192,7 @@ export class Conversation {
     this.ensure();
     await this.control({ subtype: "apply_flag_settings", settings: { effortLevel: level } });
     this.patchMeta({ effort: level });
+    this.onChoice({ effort: level });
   }
 
   async setMode(mode) {
@@ -196,6 +200,7 @@ export class Conversation {
     this.ensure();
     await this.control({ subtype: "set_permission_mode", mode });
     this.patchMeta({ permissionMode: mode });
+    this.onChoice({ permissionMode: mode });
   }
 
   async setOutputStyle(style) {
@@ -206,6 +211,7 @@ export class Conversation {
     await this.control({ subtype: "apply_flag_settings", settings: { outputStyle: name } });
     this.styleChosen = true;
     this.patchMeta({ outputStyle: name });
+    this.onChoice({ outputStyle: name });
     return name;
   }
 

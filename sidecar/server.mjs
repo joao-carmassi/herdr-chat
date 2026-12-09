@@ -12,6 +12,10 @@ import { pasteImage, cleanPastes, listFiles, rankFiles } from "./attach.mjs";
 const STATE_DIR = process.env.HERDR_CHAT_STATE_DIR ?? path.join(process.env.LOCALAPPDATA ?? os.homedir(), "herdr-chat");
 const STATE_FILE = path.join(STATE_DIR, "sidecar.json");
 const CONVS_FILE = path.join(STATE_DIR, "convs.json");
+// The last model, effort, permission mode and output style picked in any chat: a new chat starts with them.
+const PREFS_FILE = path.join(STATE_DIR, "prefs.json");
+const PREF_KEYS = ["model", "effort", "permissionMode", "outputStyle"];
+let prefs = {};
 const PASTES = path.join(STATE_DIR, "pastes");
 const IDLE_MS = Number(process.env.HERDR_CHAT_IDLE_MS ?? 10 * 60 * 1000);
 const HELLO_MS = 3000;
@@ -33,6 +37,7 @@ let server;
 
 function main() {
   loadConvs();
+  loadPrefs();
   cleanPastes(PASTES);
   server = net.createServer(onConnection);
   server.listen(0, "127.0.0.1", () => {
@@ -59,6 +64,18 @@ function writeState(port, token) {
 // Another sidecar may have written its own state since; leave that one alone.
 function removeState() {
   try { if (JSON.parse(fs.readFileSync(STATE_FILE, "utf8")).pid === process.pid) fs.unlinkSync(STATE_FILE); } catch {}
+}
+
+function loadPrefs() {
+  try {
+    const p = JSON.parse(fs.readFileSync(PREFS_FILE, "utf8"));
+    for (const k of PREF_KEYS) if (typeof p?.[k] === "string" && p[k].length <= 128) prefs[k] = p[k];
+  } catch {}
+}
+
+function savePref(choice) {
+  prefs = { ...prefs, ...choice };
+  try { writeAtomic(PREFS_FILE, JSON.stringify(prefs)); } catch (e) { console.error(`prefs.json: ${e.message}`); }
 }
 
 function loadConvs() {
@@ -100,7 +117,7 @@ const SAVED_META = ["sessionId", "title", "model", "effort", "permissionMode", "
 
 function makeConv(slot, cwd, entry) {
   const id = entry?.id && !convs.has(entry.id) ? entry.id : `c${++convSeq}`;
-  const conv = new Conversation({ id, slot, cwd, saved: entry ?? {}, emit: (obj) => onConvEvent(conv, obj) });
+  const conv = new Conversation({ id, slot, cwd, saved: entry ?? { ...prefs }, emit: (obj) => onConvEvent(conv, obj), onChoice: savePref });
   conv.updatedAt = entry?.updatedAt ?? Date.now();
   convs.set(id, conv);
   bySlot.set(slot, id);

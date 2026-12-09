@@ -25,6 +25,7 @@ It uses your normal Claude subscription through the official client: no API keys
 - Typing while Claude replies queues the message. Interrupt with Esc or the stop button.
 - Permission prompts offer allow once, allow always or deny.
 - Each tab has its own conversation, and the Resume menu lists past sessions.
+- A new chat starts with the model, effort, permission mode and output style you picked last (bypass excepted).
 - The account picker switches accounts with claude-swap (`cswap`). It asks for confirmation first and never shows account emails.
 
 Not done: `/btw`, `/rewind`, steering a running turn, MCP elicitation, MCP status dots and reconnect.
@@ -39,7 +40,8 @@ Not done: `/btw`, `/rewind`, steering a running turn, MCP elicitation, MCP statu
 3. Run `herdr-app check ~/.config/herdr-app/mods/herdr-chat`.
 4. Open it as a window with `herdr-app do mod.open --name herdr-chat`, or bind a key in `keys.json`:
    `"ctrl-alt-c": "mod.open:herdr-chat"`.
-   To open it as a tab, run `tab.new {"mod": "herdr-chat", "props": {"tab": true}}`.
+   To open it as a tab, run `tab.new {"mod": "herdr-chat", "props": {"tab": true, "slot": "<unique id>"}}`.
+   The slot keeps one conversation per tab; tabs without one share a conversation.
 
 The mod starts the sidecar on demand with `hc run --bg --no-parent --rm --name herdr-chat`. The sidecar keeps its state in
 `%LOCALAPPDATA%/herdr-chat` (override with `HERDR_CHAT_STATE_DIR`) and exits after 10 idle minutes (`HERDR_CHAT_IDLE_MS`).
