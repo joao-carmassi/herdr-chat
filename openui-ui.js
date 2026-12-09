@@ -1,8 +1,8 @@
 // Draws assistant text: markdown, plus openui-lang blocks as native components (streaming).
-import { div, PathBuilder } from "gpui-kit";
+import { div, svg, PathBuilder } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { settings } from "herdr";
-import { splitSegments, parseSegment, fmtNumber, barPercents, linePoints } from "./openui.js";
+import { splitSegments, splitBlocks, codeTokens, parseSegment, fmtNumber, barPercents, linePoints, flatHeadings } from "./openui.js";
 
 const MAX_NODES = 400; // shortcut: node cap 400, raise it if real blocks hit it.
 const pulse = { from: 0.3, to: 1, period: 1200 };
@@ -43,7 +43,7 @@ const hole = (ctx, what = "expression") => (ctx.complete ? chip(ctx.t, what) : s
 const DROPPED = new Set(["type-mismatch", "missing-required", "null-required"]);
 
 // Plain CLI output (no markdown block syntax) keeps its single newlines as hard breaks.
-export const md = (s) => (/^\s*([-*#>|]|\d+\.|```)/m.test(s) ? s : s.replace(/([^\n])\n(?!\n)/g, "$1  \n"));
+export const md = (s) => (/^\s*([-*#>|]|\d+\.|```)/m.test(s) ? flatHeadings(s) : s.replace(/([^\n])\n(?!\n)/g, "$1  \n"));
 
 export function renderText(view, item, t) {
   const convId = view.conv?.id;
@@ -52,10 +52,48 @@ export function renderText(view, item, t) {
   if (o.parsers.size > 300 || o.paths.size > 300) { o.parsers.clear(); o.paths.clear(); }
   const segs = splitSegments(item.text);
   if (!segs.length) segs.push({ kind: "md", text: " " });
-  return family(v_flex().w_full().gap(12).text_size(16).line_height("26px").text_color(t.foreground), t.serif)
-    .children(segs.map((seg, i) => seg.kind === "md"
-      ? TextView.markdown(`md-${item.id}-${i}`, md(seg.text)).raw_html(false).selectable(true)
-      : renderBlock(view, seg, `${item.id}#${i}`, seg.closed || !item.live, t)));
+  // Fenced code and GFM tables leave the markdown so they can be drawn like claude.ai's.
+  const parts = segs.flatMap((seg, i) => seg.kind === "md"
+    ? splitBlocks(seg.text).map((b, j) => ({ ...b, key: `${item.id}-${i}-${j}` }))
+    : [{ ...seg, key: `${item.id}-${i}`, i }]);
+  if (!parts.length) parts.push({ kind: "md", text: " ", key: `${item.id}-0-0` });
+  // claude.ai prose: 15/21, inset 4 left and 56 right.
+  return family(v_flex().w_full().gap(8).pl(4).pr(56).text_size(15).line_height("21px").text_color(t.foreground), t.serif)
+    .children(parts.map((p) => p.kind === "md" ? TextView.markdown(`md-${p.key}`, md(p.text)).raw_html(false).selectable(true)
+      : p.kind === "code" ? codeBlock(view, p, t)
+      : p.kind === "table" ? div().w_full().mt(14).child(table({ t }, { columns: p.head, rows: p.rows.map((r) => r.map(plain)) }))
+      : renderBlock(view, p, `${item.id}#${p.i}`, p.closed || !item.live, t)));
+}
+
+// Cells skip TextView, so their inline markup is dropped rather than shown raw.
+const plain = (s) => s.replace(/\*\*|__|`/g, "");
+// claude.ai's syntax colors; "plain" is its base code color.
+const SYNTAX = { keyword: "#cc7bf4", string: "#9be963", function: "#70b8ff", number: "#5eeded", comment: "#ffffff91", plain: "#eaecf0" };
+
+// claude.ai's code block: radius 12, white 4% border, #1c1c1c, the language at the top left in sans
+// 12/17, mono 14/22.75 with syntax colors, and a 28px copy button shown while the block is hovered.
+// EditorState can't be made during render, so tokens are colored divs; a long line wraps at a token.
+function codeBlock(view, p, t) {
+  const id = `code-${p.key}`;
+  const lines = p.text.split("\n"); // shortcut: 400 drawn lines, one div per token; raise it if long blocks need it.
+  const copied = view.copied === id, hover = view.hoverCode === p.key;
+  const copy = noDrag(div().id(`${id}-copy`).absolute().top(8).right(8).size(28).flex().items_center().justify_center().rounded(8)
+    .cursor_pointer().text_color(t.muted).opacity(hover || copied ? 1 : 0).hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .tooltip(copied ? "Copied" : "Copy")
+    .on_click((_e, cx) => {
+      cx.write_to_clipboard(p.text);
+      view.copied = id;
+      cx.timer.after(2000, (cx) => { if (view.copied === id) { view.copied = null; cx.notify(); } });
+      cx.notify();
+    })
+    .child(svg(`mods/herdr-chat/${copied ? "check" : "copy"}.svg`).size(18).flex_none()));
+  return v_flex().id(id).w_full().mt(14).relative().rounded(12).border_1().border_color("#ffffff0a").bg("#1c1c1c")
+    .on_hover((h, cx) => { if (h) view.hoverCode = p.key; else if (view.hoverCode === p.key) view.hoverCode = null; cx.notify(); })
+    .child(family(div(), t.sans).px(14).pt(14).text_size(12).line_height("17px").text_color("#ffffff91").child(p.lang || " "))
+    .child(mono(v_flex().w_full().p(14).text_size(14).line_height("22.75px")).children(lines.slice(0, 400).map((line) =>
+      h_flex().w_full().flex_wrap().min_h(22.75).children(codeTokens(line).map(([kind, s]) => div().whitespace_nowrap().text_color(SYNTAX[kind]).child(s)))))
+      .when(lines.length > 400, (el) => el.child(div().text_color(t.dim).child(`… ${lines.length - 400} more lines (Copy has them all)`))))
+    .child(copy);
 }
 
 export function renderBlock(view, seg, key, complete, t) {
@@ -119,7 +157,7 @@ export const safePrompt = (text) => typeof text === "string" && Boolean(text.tri
 export function sendPrompt(view, text) {
   if (!safePrompt(text) || !view.conv || view.conv.busy || view.link !== "connected") return;
   view.act({ t: "send", text });
-  view.follow = view.stick = true;
+  view.follow = view.stick = view.pinned = true;
 }
 
 const kids = (ctx, v) => (Array.isArray(v) ? v.map((n) => renderNode(ctx, n)) : []);
@@ -188,14 +226,15 @@ function table(ctx, p) {
   const rows = Array.isArray(p.rows) ? p.rows.filter(Array.isArray) : [];
   // Short rows are padded so every cell stays under its column header.
   const cells = (vals, n) => (n ? Array.from({ length: n }, (_, i) => vals[i] ?? "") : vals);
-  const line = (vals) => vals.map((v) => div().flex_1().min_w(0).truncate().child(typeof v === "number" ? fmtNumber(v) : str(v) ?? ""));
+  const line = (vals) => vals.map((v) => div().flex_1().min_w(0).child(typeof v === "number" ? fmtNumber(v) : str(v) ?? ""));
   const n = cols.length;
-  return v_flex().w_full().rounded(10).border_1().border_color(t.border).overflow_hidden()
-    .when(n > 0, (el) => el.child(h_flex().px(12).py(8).gap(12).bg(t.hairline ?? t.surface).text_size(12).font_semibold().text_color(t.muted)
-      .children(line(cols))))
-    .children(rows.slice(0, 50).map((r) => h_flex().px(12).py(8).gap(12).border_t(1).border_color(t.hairline ?? t.border).text_size(13)
-      .text_color(t.foreground).children(line(cells(r, n)))))
-    .when(rows.length > 50, (el) => el.child(div().px(12).py(6).border_t(1).border_color(t.hairline ?? t.border).text_size(12).text_color(t.dim)
+  // claude.ai's table: no frame or column lines, a w600 header over a white 10% rule, a rule above each row, cells 7.5 0.
+  const rule = "#ffffff1a";
+  return v_flex().w_full().text_size(15).line_height("21px").text_color(t.foreground)
+    .when(n > 0, (el) => el.child(h_flex().py(7.5).gap(16).border_b(1).border_color(rule).font_semibold().children(line(cols))))
+    .children(rows.slice(0, 50).map((r, i) => h_flex().py(7.5).gap(16).when(i > 0 || !n, (e) => e.border_t(1).border_color(rule))
+      .children(line(cells(r, n)))))
+    .when(rows.length > 50, (el) => el.child(div().py(6).border_t(1).border_color(rule).text_size(12).text_color(t.dim)
       .child(`+${rows.length - 50} more rows`)));
 }
 

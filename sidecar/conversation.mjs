@@ -691,6 +691,7 @@ export class Conversation {
   }
 
   addItem(item) {
+    item.at ??= Date.now(); // the time under a message (claude.ai's "now", "2m ago")
     this.items.push(item);
     this.emit({ t: "item", conv: this.id, item });
   }

@@ -122,24 +122,30 @@ export function findSession(id, cwd) {
 }
 
 const tag = (s, name) => s.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1];
+const ATTACHED = /^\[Attached: (.+)\]$/;
+const FILE_REFS = /^(?:@(?:"[^"\n]+"|\S+)\n)*@(?:"[^"\n]+"|\S+)(?:\n\n|$)/;
 
 // Transcript records -> view items (the same kinds the live stream makes). Keeps the last `max`.
 export function loadItems(file, max = 300) {
   const items = [];
   const byId = new Map();
   const counts = new Map(); // API message id -> text blocks seen (one record per block)
-  let seq = 0, lastCommand = null;
-  const add = (it) => { items.push(it); byId.set(it.id, it); return it; };
+  let seq = 0, lastCommand = null, at = NaN;
+  // `at`: the record's time, for the time under a message (live items get theirs in conversation.mjs).
+  const add = (it) => { if (Number.isFinite(at)) it.at = at; items.push(it); byId.set(it.id, it); return it; };
   for (const l of fs.readFileSync(file, "utf8").split("\n")) {
     const r = l && parse(l);
     if (!r) continue;
+    at = Date.parse(r.timestamp);
     if (r.type === "system" && r.subtype === "compact_boundary") {
       const m = r.compactMetadata ?? r.compact_metadata ?? {};
       add({ id: `hk${++seq}`, kind: "compact", pre: m.preTokens ?? m.pre_tokens, post: m.postTokens ?? m.post_tokens });
     } else if (r.type === "user" && !r.isMeta && !r.isSynthetic && !r.isCompactSummary) {
       const c = r.message?.content;
       if (typeof c === "string" || (Array.isArray(c) && c.some((b) => b.type === "text" || b.type === "image"))) {
-        const text = typeof c === "string" ? c : c.filter((b) => b.type === "text").map((b) => b.text).join("\n");
+        // attach.mjs's "[Attached: name]" lines name the image/PDF blocks; they are not part of the text.
+        const labels = Array.isArray(c) ? c.filter((b) => b.type === "text" && ATTACHED.test(b.text)).map((b) => b.text.match(ATTACHED)[1]) : [];
+        const text = typeof c === "string" ? c : c.filter((b) => b.type === "text" && !ATTACHED.test(b.text)).map((b) => b.text).join("\n");
         const name = tag(text, "command-name");
         const stdout = tag(text, "local-command-stdout");
         if (name) {
@@ -149,9 +155,16 @@ export function loadItems(file, max = 300) {
         } else if (/^\[Request interrupted by user[^\]]*\]$/.test(text.trim())) {
           add({ id: `hn${++seq}`, kind: "notice", text: "Interrupted", level: "info" }); // as the live view shows it
         } else if (!text.startsWith("<") || Array.isArray(c)) {
-          const it = { id: `hu${++seq}`, kind: "user", text };
+          // attach.mjs puts other files first as "@path" lines (one paragraph): they are file chips, not text.
+          const refs = text.match(FILE_REFS);
+          const it = { id: `hu${++seq}`, kind: "user", text: refs ? text.slice(refs[0].length).replace(/^\n+/, "") : text };
           const imgs = Array.isArray(c) ? c.filter((b) => b.type === "image" || b.type === "document") : [];
-          if (imgs.length) it.attachments = imgs.map((b, i) => ({ name: `${b.type}-${i + 1}`, kind: b.type === "image" ? "image" : "pdf" }));
+          const atts = imgs.map((b, i) => ({ name: labels[i] ?? `${b.type}-${i + 1}`, kind: b.type === "image" ? "image" : "pdf" }));
+          if (refs) for (const l of refs[0].trim().split("\n")) {
+            const p = l.slice(1).replace(/^"(.*)"$/, "$1");
+            atts.push({ name: path.basename(p), kind: "file", path: p });
+          }
+          if (atts.length) it.attachments = atts;
           add(it);
         }
       }

@@ -10,7 +10,8 @@ const IMAGE_MAX = 3.75 * 1024 * 1024; // base64 <= 5 MB, the API limit
 const PDF_MAX = 10 * 1024 * 1024;
 const MB = (n) => `${+(n / 1024 / 1024).toFixed(2)} MB`;
 
-// -> {content: blocks[], meta: [{name, kind}]}; throws Error with a user-facing message.
+// -> {content: blocks[], meta: [{name, kind, path}]}; throws Error with a user-facing message.
+// Each image/PDF block follows an "[Attached: name]" line so the model can call it by its name.
 export function buildContent(text, attachments = []) {
   const blocks = [], meta = [], refs = [];
   for (const a of attachments) {
@@ -23,16 +24,18 @@ export function buildContent(text, attachments = []) {
     const ext = path.extname(p).toLowerCase();
     if (IMAGE[ext]) {
       if (st.size > IMAGE_MAX) throw new Error(`${name} is over ${MB(IMAGE_MAX)}`);
+      blocks.push({ type: "text", text: `[Attached: ${name}]` });
       blocks.push({ type: "image", source: { type: "base64", media_type: IMAGE[ext], data: fs.readFileSync(p).toString("base64") } });
-      meta.push({ name, kind: "image" });
+      meta.push({ name, kind: "image", path: p });
     } else if (ext === ".pdf") {
       if (st.size > PDF_MAX) throw new Error(`${name} is over ${MB(PDF_MAX)}`);
+      blocks.push({ type: "text", text: `[Attached: ${name}]` });
       blocks.push({ type: "document", source: { type: "base64", media_type: "application/pdf", data: fs.readFileSync(p).toString("base64") } });
-      meta.push({ name, kind: "pdf" });
+      meta.push({ name, kind: "pdf", path: p });
     } else {
       // The CLI reads @path itself; @"..." keeps a path with spaces whole (verified live, phase4/probe-audit).
       refs.push(/\s/.test(p) ? `@"${p}"` : `@${p}`);
-      meta.push({ name, kind: "file" });
+      meta.push({ name, kind: "file", path: p });
     }
   }
   const body = [refs.join("\n"), text ?? ""].filter(Boolean).join("\n\n");

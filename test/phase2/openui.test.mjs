@@ -4,7 +4,7 @@ import { fileURLToPath as __f } from "node:url";
 function __ROOT() { return __f(new URL("../../", import.meta.url)).split(String.fromCharCode(92)).join("/").slice(0, -1); }
 const ROOT = __ROOT(); // repo root = the mod folder
 const MOD = "file:///" + ROOT + "/";
-const { splitSegments, parseSegment, fmtNumber, barPercents, linePoints } = await import(MOD + "openui.js");
+const { splitSegments, splitBlocks, codeTokens, parseSegment, fmtNumber, barPercents, linePoints, flatHeadings } = await import(MOD + "openui.js");
 const { createParser } = await import(MOD + "openui-lang.js");
 const { schema } = await import(MOD + "openui-schema.js");
 
@@ -143,6 +143,28 @@ test("linePoints", () => {
   assert.deepEqual(gap.map((p) => p[0]), [2, 50, 98], "a gap keeps its x slot");
   assert.equal(gap[1][1], null);
   assert.deepEqual([gap[0][1], gap[2][1]], [94, 6]);
+});
+
+test("flatHeadings: headings become bold lines, fenced lines stay", () => {
+  assert.equal(flatHeadings("# Title\ntext"), "\n**Title**\n\ntext");
+  assert.equal(flatHeadings("## Sub ##"), "\n**Sub**\n");
+  assert.equal(flatHeadings("```sh\n# keep\n```"), "```sh\n# keep\n```");
+  assert.equal(flatHeadings("#tag\n#  "), "#tag\n#  ");
+});
+
+test("splitBlocks: md, GFM table, closed and open code fences", () => {
+  const b = splitBlocks("Hi\n| A | B |\n|---|:-:|\n| 1 | a\\|b |\nafter\n```js\nconst a = 1;\n```\n```py\nx");
+  assert.deepEqual(b.map((x) => x.kind), ["md", "table", "md", "code", "code"]);
+  assert.deepEqual(b[1], { kind: "table", head: ["A", "B"], rows: [["1", "a|b"]] });
+  assert.deepEqual(b[3], { kind: "code", lang: "js", text: "const a = 1;", closed: true });
+  assert.equal(b[4].closed, false);
+});
+test("splitBlocks: a pipe line over a plain rule is not a table", () =>
+  assert.deepEqual(splitBlocks("a | b\n---\nc").map((x) => x.kind), ["md"]));
+test("codeTokens: keyword, string, function, number, comment", () => {
+  assert.deepEqual(codeTokens('const x = f("a", 2); // c'),
+    [["keyword", "const"], ["plain", " x = "], ["function", "f"], ["plain", "("], ["string", '"a"'], ["plain", ", "], ["number", "2"], ["plain", "); "], ["comment", "// c"]]);
+  assert.deepEqual(codeTokens("color: #fff"), [["plain", "color: #fff"]]);
 });
 
 console.log(failed ? `${failed} FAILED` : "all passed");

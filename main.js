@@ -2,12 +2,14 @@
 // conversation; this view owns one conversation slot ("overlay", or one per tab).
 import { View, div } from "gpui-kit";
 import { v_flex, TextareaState, InputState, ScrollHandle } from "gpui-base";
-import { theme, checking, focused, home, nextCommand, props, closeOverlay, run, pickFiles, pickFolder } from "herdr";
+import { theme, checking, focused, home, appHome, nextCommand, props, closeOverlay, run, pickFiles, pickFolder, settings } from "herdr";
+import { readFile, writeFile, mkdir, exists } from "fs/promises";
+import { createHash } from "crypto";
 import { SidecarClient } from "./client.js";
 import { applyEvent } from "./transcript.js";
 import { parseSlash, slashQuery, rank, resolve, mentionAt, nextMode } from "./slash.js";
-import { POPUP_ROWS, recentsPanel } from "./menus.js";
-import { palette, header, accountsPanel, banner, emptyState, transcriptItem, statusRow, dock, visibleItems, shortCwd, COL } from "./ui.js";
+import { POPUP_ROWS, recentsPanel, noDrag, icon } from "./menus.js";
+import { palette, header, accountsPanel, banner, emptyState, transcriptItem, statusRow, dock, visibleItems, shortCwd, COL, IMAGE } from "./ui.js";
 
 // The overlay keeps one slot, so ctrl-alt-c always comes back to the same chat; each tab has its own.
 function slotOf(p) {
@@ -17,6 +19,8 @@ function slotOf(p) {
 }
 
 const MAX_ATTACH = 10;
+// Items that still belong to the assistant turn after a text item.
+const IN_TURN = new Set(["text", "tool", "permission"]);
 
 export default class Chat extends View {
   init(_props, cx) {
@@ -24,6 +28,7 @@ export default class Chat extends View {
     this.conv = null;
     this.convs = [];
     this.link = "connecting";
+    this.linkAt = Date.now(); // when link last changed: the banner waits out short blips
     this.openTools = new Set();
     this.answers = new Map();
     this.typing = false;
@@ -40,13 +45,15 @@ export default class Chat extends View {
     this.sessions = null;
     this.files = null;
     this.attachments = [];
+    this.thumbs = new Map(); // path -> {src} | {lines} | null while loading (loadThumbs)
     this.recentsOpen = false;
     this.recentsAll = false;
     this.confirm = null;
     this.hist = null; // {index, text}: Up in an empty composer walks back through this chat's prompts
     this.scroll = ScrollHandle.new();
-    this.input = TextareaState.new({ placeholder: "How can I help you today?" });
-    this.input.set_auto_grow(2, 10);
+    this.input = TextareaState.new({ placeholder: "" }); // the placeholder is drawn by ui.js inputBar
+    // One row when docked (claude.ai's 44px composer); the empty page's box keeps its own min height.
+    this.input.set_auto_grow(1, 10);
     this.input.on("change", (_e, cx) => { this.onChange(); cx.notify(); });
     this.input.on("submit", (e, cx) => {
       if (e?.shift) return;
@@ -61,11 +68,34 @@ export default class Chat extends View {
     this.input.on("blur", (_e, cx) => { this.typing = false; cx.notify(); });
     this.recentsSearch = InputState.new({ placeholder: "Search chats" });
     this.recentsSearch.on("change", (_e, cx) => cx.notify());
-    this.client = new SidecarClient((msg, cx) => this.onMessage(msg, cx), (status, cx) => { this.link = status; cx?.notify(); });
+    // The header title's inline rename: Enter runs /rename, leaving the field drops it.
+    this.renameInput = InputState.new({ placeholder: "Chat name" });
+    this.renameInput.on("submit", (_e, cx) => {
+      const name = this.renameInput.value().trim();
+      this.renaming = false;
+      if (name) this.runSlash("rename", name, cx);
+      cx.notify();
+    });
+    this.renameInput.on("blur", (_e, cx) => { this.renaming = false; cx.notify(); });
+    this.client = new SidecarClient((msg, cx) => this.onMessage(msg, cx), (status, cx) => {
+      if (status !== this.link) this.linkAt = Date.now();
+      this.link = status;
+      if (status !== "connected") cx?.timer.after(1000, (cx) => cx.notify());
+      cx?.notify();
+    });
     // Herdr may dock a copy into a layout; only the window copy talks to the sidecar.
     // Runs as the overlay window or as a tab from the "+" menu (props.tab); a layout block stays inert.
     this.docked = !props()?.overlay && !props()?.tab;
     if (checking() || this.docked) return;
+    cx.timer.after(1000, (cx) => cx.notify()); // still connecting by then: show the banner
+    // The textarea eats Up/Down itself; under "nav" (popup open, or empty / recalled text) they become our actions.
+    // Bound after the defaults, so these win at the same depth.
+    cx.bind_keys([
+      { keystroke: "up", action: "chat-up", context: "HerdrComposer && nav > Input" },
+      { keystroke: "down", action: "chat-down", context: "HerdrComposer && nav > Input" },
+      // The textarea also takes Ctrl+U (delete to line start), so the attach shortcut never reached onKey.
+      { keystroke: "ctrl-u", action: "chat-attach", context: "HerdrComposer > Input" },
+    ]);
     this.client.connect(cx);
     // Keyboard shortcuts in keys.json reach the mod as "herdr-chat:<command>".
     cx.spawn(async (cx) => {
@@ -97,7 +127,7 @@ export default class Chat extends View {
       this.client.send({ t: "open", slot: this.slot, cwd: this.cwd });
       this.client.send({ t: "accounts" });
     }
-    if (msg.t === "snapshot" && this.conv?.id !== before) { this.openTools.clear(); this.answers.clear(); this.hist = null; }
+    if (msg.t === "snapshot" && this.conv?.id !== before) { this.openTools.clear(); this.answers.clear(); this.hist = null; this.pinned = false; }
     if (msg.t === "commands" && this.popup?.kind === "slash") this.onChange();
     // A reply for an older "@" query is ignored; the popup keeps its rows until the matching one arrives.
     if (msg.t === "files" && this.popup?.kind === "mention" && msg.query === this.popup.query) {
@@ -147,14 +177,100 @@ export default class Chat extends View {
     this.pendingSwitch = null;
   }
 
+  // What is open, for dismissable(): a press on its own trigger must not reopen it.
+  openThing() {
+    return this.menu ?? (this.accountsOpen ? "accounts" : this.recentsOpen ? "recents" : null);
+  }
+
+  justDismissed(what) {
+    const d = this.dismissed;
+    return Boolean(d && d.what === what && Date.now() - d.at < 400);
+  }
+
   toggleMenu(name) {
+    if (this.justDismissed(name)) return;
     const open = this.menu === name;
     this.closeMenus();
     this.popup = null;
     this.menu = open ? null : name;
+    this.at = this.ptr;
+    this.input.focus(); // so Esc (the composer's onKey) reaches an open menu
+  }
+
+  // Menus are placed by their real height (menuCard measures its rows: on_size_change), so they never
+  // leave the pane (a narrow split pane, the composer near the top). area/ptr: the root's mouse moves.
+  measure(id) {
+    return (size, cx) => {
+      const o = (this.sizes ??= {})[id];
+      if (o && Math.abs(o.width - size.width) < 0.5 && Math.abs(o.height - size.height) < 0.5) return;
+      this.sizes[id] = size;
+      // A composer growing (tiles, more lines) shrinks the transcript: keep its end in view if it was.
+      if (id === "composer" && o && this.following()) this.stick = true;
+      // A notify from inside layout doesn't redraw: ask for the frame that places it by this size.
+      cx.timer.after(0, (cx) => cx.notify());
+    };
+  }
+
+  // A menu card's height: its rows plus padding and ring; `est` until it has been drawn once.
+  measured(id, est) {
+    const s = this.sizes?.[id];
+    return s ? s.height + 14 : est;
+  }
+
+  // Down from the pointer when `h` fits below (claude.ai's empty page), else up when it fits above,
+  // else the roomier way; with the room there (the card scrolls past it). upGap/downGap: from the
+  // pointer to where the card starts, each way.
+  fit(p, h, upGap, downGap) {
+    const a = this.area;
+    if (!a || !p) return { down: false, room: Infinity };
+    const below = a.height - p.y - downGap - 8, above = p.y - upGap - 8;
+    const down = below >= h || (above < h && below >= above);
+    return { down, room: down ? below : above };
+  }
+
+  // The open menu: "+" opens up from the composer's top (the composer's height above its button,
+  // which sits 22 px from its foot) or down from the chip row; the chips' menus from the chip row.
+  menuFit() {
+    const id = { plus: "plus-menu", models: "model-menu", mode: "mode-menu" }[this.menu];
+    const plus = this.menu === "plus";
+    const up = plus ? (this.sizes?.composer?.height ?? 100) - 22 + 8 : 22;
+    return this.fit(this.at, this.measured(id, 300), up, plus ? 30 : 22);
+  }
+
+  menuDown() {
+    return this.menuFit().down;
+  }
+
+  // A submenu row's box in pane coordinates, from a move over it (menus.js parentRow): submenus are
+  // placed by it, not by where the pointer happened to enter, so every opening looks the same.
+  rowBox(e) {
+    const l = e.local_position, b = e.bounds, o = this.origin, z = this.zoom || 1;
+    if (!l || !b || !o) return null;
+    const x = (e.position.x - l.x - o.x) / z, y = (e.position.y - l.y - o.y) / z;
+    return { left: x, top: y, right: x + b.width / z, bottom: y + b.height / z };
+  }
+
+  // Down from the row's top (6 px above it) when `h` fits, else up from its bottom, else the roomier way.
+  subFit(box, h) {
+    const a = this.area;
+    if (!a || !box) return this.fit(this.subAt, h, -20, -20);
+    const below = a.height - (box.top - 6) - 8, above = box.bottom + 6 - 8;
+    const down = below >= h || (above < h && below >= above);
+    return { down, room: down ? below : above };
+  }
+
+  // A submenu goes to `pref` when `need` px fit there (or that side has more room), else the other way.
+  subSide(pref, need, box) {
+    const a = this.area, p = this.subAt;
+    if (!a || (!p && !box)) return pref;
+    // From the parent card's edges (the row sits 6 px inside them), else from the pointer.
+    const room = box ? { right: a.width - (box.right + 7), left: box.left - 7 } : { right: a.x + a.width - p.x, left: p.x - a.x };
+    const other = pref === "right" ? "left" : "right";
+    return room[pref] >= need || room[pref] >= room[other] ? pref : other;
   }
 
   toggleAccounts(_cx) {
+    if (this.justDismissed("accounts")) return;
     const open = this.accountsOpen;
     this.closeMenus();
     this.accountsOpen = !open;
@@ -180,6 +296,7 @@ export default class Chat extends View {
   }
 
   openRecents() {
+    if (this.justDismissed("recents")) return;
     const open = this.recentsOpen;
     this.closeMenus();
     this.popup = null;
@@ -205,6 +322,34 @@ export default class Chat extends View {
       if (this.attachments.length >= MAX_ATTACH) { this.error = `At most ${MAX_ATTACH} files per message`; break; }
       if (this.attachments.some((a) => a.path === p)) continue;
       this.attachments.push({ path: p, name: String(p).split(/[\\/]/).pop() });
+    }
+  }
+
+  // The attachment tiles' data: image() reads only under the app folder, so an image is copied to
+  // data/herdr-chat-cache/<sha1 of path and size>.<ext> (the hash shim ignores byte input);
+  // a text file gets its line count. Each path is read once. Not under mods/: a write there reloads the mod.
+  // shortcut: the cache is never pruned; add a cleanup if it grows.
+  loadThumbs(paths, cx) {
+    for (const p of paths) {
+      if (!p || this.thumbs.has(p)) continue;
+      this.thumbs.set(p, null);
+      cx.spawn(async (cx) => {
+        try {
+          if (IMAGE.test(p)) {
+            const bytes = await readFile(p);
+            const rel = `data/herdr-chat-cache/${createHash("sha1").update(`${p}:${bytes.length}`).digest("hex")}${p.slice(p.lastIndexOf(".")).toLowerCase()}`;
+            if (!(await exists(`${appHome()}/${rel}`))) {
+              await mkdir(`${appHome()}/data/herdr-chat-cache`, { recursive: true });
+              await writeFile(`${appHome()}/${rel}`, bytes);
+            }
+            this.thumbs.set(p, { src: rel });
+          } else if (!/\.pdf$/i.test(p)) {
+            const text = await readFile(p, "utf8");
+            this.thumbs.set(p, { lines: text ? text.split("\n").length - (text.endsWith("\n") ? 1 : 0) : 0 });
+          }
+        } catch {} // unreadable: the tile shows the name only
+        cx.notify();
+      });
     }
   }
 
@@ -257,6 +402,7 @@ export default class Chat extends View {
   // Commands the mod answers itself when typed with no arguments.
   uiCommand(ui, cx) {
     this.popup = null;
+    this.at = this.subAt = this.ptr;
     if (ui === "model") { this.closeMenus(); this.menu = "models"; }
     else if (ui === "effort") { this.closeMenus(); this.menu = "models"; this.sub = "effort"; }
     else if (ui === "output-style") { this.closeMenus(); this.menu = "plus"; this.sub = "output-style"; }
@@ -298,6 +444,7 @@ export default class Chat extends View {
       this.act({ t: "send", text, ...(this.attachments.length ? { attachments: this.attachments.map((a) => ({ path: a.path })) } : {}) });
       this.lastSend = { text, attachments: this.attachments }; // put back if the sidecar rejects it
       this.attachments = [];
+      this.pinned = true;
     }
     this.input.set_value("");
     this.popup = null;
@@ -316,7 +463,8 @@ export default class Chat extends View {
     const q = slashQuery(text);
     if (q != null) {
       const old = keep("slash", q);
-      const items = rank(this.commands ?? [], q);
+      // The CLI still lists retired commands ("(removed)" desc); claude.ai shows only live ones. Typed in full they still route.
+      const items = rank((this.commands ?? []).filter((c) => !/\(removed\)/i.test(c.desc ?? "")), q);
       this.popup = { kind: "slash", query: q, items, index: old ? Math.min(old.index, Math.max(0, items.length - 1)) : 0, top: old?.top ?? 0 };
       return;
     }
@@ -375,6 +523,7 @@ export default class Chat extends View {
     else if (p?.items.length && (k === "enter" || k === "tab")) { this.tookEnter = Date.now(); this.acceptPopup(cx); }
     else if (k === "escape") {
       if (p) { this.popup = null; this.dismissed = this.input.value(); }
+      else if (this.sub) this.sub = null; // one level at a time, like claude.ai
       else if (this.menu || this.recentsOpen || this.accountsOpen || this.confirm) { this.closeMenus(); this.confirm = null; }
       else if (this.conv?.busy) this.act({ t: "interrupt" });
       else return;
@@ -392,48 +541,115 @@ export default class Chat extends View {
     cx.notify();
   }
 
-  render(_cx) {
+  render(cx) {
     const t = (this.theme = palette(theme()));
     const items = visibleItems(this.conv);
+    this.loadThumbs([...this.attachments.map((a) => a.path), ...items.flatMap((i) => (i.attachments ?? []).filter((a) => a.kind === "image").map((a) => a.path))], cx);
     // Asked here, not on the event, so the request meets this frame's layout (a fresh
     // snapshot replaces the empty state, and the scroll area did not exist before).
-    // Index items.length is the status row, the last row before the spacer.
+    // Index items.length + 1 is the spacer after the status row: the end of the transcript.
     if (this.stick && items.length) {
-      this.scroll.scroll_to_item(items.length);
+      this.scroll.scroll_to_item(items.length + 1);
       this.stick = false;
+      // The scroll lands after this layout: one more frame so the scroll-to-bottom button sees it.
+      if (this.away) cx.timer.after(0, (cx) => cx.notify());
+    } else if (items.length) {
+      // A collapsed spacer (another conversation, a reconnect) leaves the offset past the end and
+      // scroll_to_item keeps a visible end put: go to the top, then back to the end next frame.
+      const o = this.scroll.offset(), v = this.scroll.viewport_size(), c = this.scroll.content_size();
+      if (o.y > 0 && o.y + v.height > c.height + 1) {
+        this.scroll.scroll_to_item(0);
+        cx.timer.after(0, (cx) => { this.stick = true; cx.notify(); });
+      }
     }
     if (this.docked) {
       return v_flex().id("root").size_full().items_center().justify_center().p(16).bg(t.surface).text_size(13).text_color(t.dim)
         .child("Claude chat opens as a window: run mod.open herdr-chat");
     }
     const col = (el) => div().w_full().max_w(COL).flex_none().child(el);
+    // claude.ai's enter motion for new prompts (a spring up from 6px) and replies (a rise from 10px, 1.1s).
+    // Items already there when a conversation opens stay put; a new one is drawn offset, then moved next tick.
+    if (!this.shown || this.shownConv !== this.conv?.id) { this.shownConv = this.conv?.id; this.shown = new Set(items.map((i) => i.id)); }
+    const fresh = items.filter((i) => !this.shown.has(i.id));
+    if (fresh.length) cx.timer.after(0, (cx) => { for (const i of fresh) this.shown.add(i.id); cx.notify(); });
+    const enter = (el, item) => {
+      if (item.kind !== "user" && item.kind !== "text") return el;
+      const off = !this.shown.has(item.id), user = item.kind === "user";
+      el = el.id(`enter-${item.id}`).relative().top(off ? (user ? 6 : 10) : 0).opacity(off ? 0 : 1);
+      return user ? el.spring("top", { response: 450, damping: 0.6 }).transition("opacity", 200)
+        : el.transition("top", { duration: 600, easing: "ease-out" }).transition("opacity", { duration: 600, easing: "ease-out" });
+    };
+    const kinds = items.map((i) => i.kind);
+    // claude.ai's reply actions go under the text that ends a turn; the latest reply keeps them shown.
+    const lastText = kinds.lastIndexOf("text");
+    let prompt = null;
+    const turns = items.map((item, n) => {
+      if (item.kind === "user") prompt = item.text;
+      const next = kinds[n + 1];
+      const ends = item.kind === "text" && (next ? !IN_TURN.has(next) : !this.conv.busy);
+      return { ends, latest: n === lastText, prompt };
+    });
+    // After a send, claude.ai pins the new prompt near the top: the spacer fills the rest of the
+    // view until the reply is taller than it. Heights are the last layout's (window px / zoom).
+    const lastUser = this.pinned ? kinds.lastIndexOf("user") : -1;
+    let room = 1;
+    if (lastUser >= 0) {
+      const z = Number(settings()?.zoom) || 1;
+      const h = (id) => (this.sizes?.[id]?.height ?? 0) / z;
+      const turn = items.slice(lastUser).reduce((a, i) => a + h(`item-${i.id}`) + 12, h("status"));
+      room = Math.max(1, this.scroll.viewport_size().height - 36 - turn); // 36: pt 16, pb 8, the gap before the spacer
+    }
+    const measured = (el, n, id) => (n >= lastUser && lastUser >= 0 ? el.on_size_change(this.measure(id)) : el);
+    // The scroll-to-bottom button, once the end is well out of view (not while following a reply).
+    const o = this.scroll.offset(), v = this.scroll.viewport_size(), c = this.scroll.content_size();
+    const away = this.away = items.length > 0 && c.height > 0 && o.y + v.height < c.height - 48 && !this.stick && !this.jumped && // jumped: the scroll lands a frame or two later
+      !(this.follow && this.conv?.busy);
     const floating = this.accountsOpen || this.recentsOpen;
+    // The greeting fades in once per empty page (claude.ai: .35s); a conversation re-arms it.
+    if (items.length) this.greeted = false;
+    else if (!this.greeted) cx.timer.after(0, (cx) => { this.greeted = true; cx.notify(); });
+    const linkDown = this.link !== "connected" && Date.now() - this.linkAt >= 1000;
     return v_flex().id("root").relative().size_full().bg(t.surface).text_size(14).text_color(t.foreground)
+      // In the pane's own coordinates (local_position, bounds: window pixels; layout units are those / zoom).
+      .on_mouse_move((e) => {
+        const z = Number(settings()?.zoom) || 1, l = e.local_position, b = e.bounds;
+        if (!l || !b) return;
+        this.area = { x: 0, y: 0, width: b.width / z, height: b.height / z };
+        this.ptr = { x: l.x / z, y: l.y / z };
+        this.zoom = z;
+        this.origin = { x: e.position.x - l.x, y: e.position.y - l.y }; // the pane's corner, window px
+      })
       .when(Boolean(t.sans), (el) => el.font_family(t.sans))
       .child(header(this, t))
-      .when(this.link !== "connected", (el) => el.child(banner(this, t)))
       .children(items.length
-        ? [v_flex().id("transcript").flex_1().min_h(0).w_full().items_center().px(24).pt(16).pb(8).gap(12)
+        ? [v_flex().relative().flex_1().min_h(0).w_full().child(v_flex().id("transcript").flex_1().min_h(0).w_full().items_center().px(24).pt(16).pb(8).gap(12)
           .overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel(() => { this.userScrolled = true; })
+          .on_scroll_wheel((_e, cx) => { this.userScrolled = true; this.jumped = false; cx.timer.after(0, (cx) => cx.notify()); })
           .on_mouse_down("left", (_e, cx) => {
             this.userScrolled = true;
             if (this.menu || this.popup) { this.closeMenus(); this.popup = null; cx.notify(); }
             cx.stop_propagation();
           })
-          .children(items.map((item) => col(transcriptItem(this, item, t))))
-          .child(col(statusRow(this, t)))
-          .child(div().h(1).flex_none()),
+          .children(items.map((item, n) => measured(enter(col(transcriptItem(this, item, t, turns[n])), item), n, `item-${item.id}`)))
+          .child(measured(col(statusRow(this, t)), items.length, "status"))
+          .child(div().h(room).flex_none()))
+          // claude.ai: a 36px circle centred over the column, 20px above the composer.
+          .when(away, (el) => el.child(noDrag(div().id("to-end").absolute().bottom(12).left("50%").ml(-18).size(36)
+            .flex().items_center().justify_center().rounded_full().cursor_pointer().bg("#1f1f1fcc").border_1().border_color(t.hairline)
+            .text_color(t.foreground).shadow_md().hover((s) => s.shadow_lg())
+            .on_click((_e, cx) => { this.follow = this.stick = this.jumped = true; cx.notify(); })
+            .child(icon("arrow-down", 16))))),
         v_flex().flex_none().w_full().items_center().px(24).pt(8).pb(12).gap(8)
-          .child(dock(this, t))
-          .child(div().text_size(12).text_color(t.dim).child("Claude can make mistakes. Please double-check responses."))]
+          .child(dock(this, t))]
         : [emptyState(this, t)])
       .when(floating, (el) => el
         .child(div().id("scrim").absolute().inset_0()
           .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
           .on_click((_e, cx) => { this.closeMenus(); cx.notify(); }))
         .when(this.accountsOpen, (e) => e.child(accountsPanel(this, t)))
-        .when(this.recentsOpen, (e) => e.child(recentsPanel(this, t, shortCwd))));
+        .when(this.recentsOpen, (e) => e.child(recentsPanel(this, t, shortCwd))))
+      // An overlay under the header, so a reconnect never pushes the page around.
+      .when(linkDown, (el) => el.child(banner(this, t)));
   }
 
   async close(_cx) {

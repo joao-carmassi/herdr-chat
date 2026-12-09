@@ -315,9 +315,9 @@ await test("6b model/effort/mode/output-style messages; attachments; paste-image
   a.send({ t: "send", conv: A, text: "look", attachments: [{ path: path.join(WORK, "red.png") }, { path: path.join(WORK, "hello.txt") }] });
   await a.idle(n);
   const u = jsonl(LOG).filter((l) => l.user).at(-1);
-  assert.deepEqual(u.kinds, ["image", "text"]);
-  assert.equal(u.user, `@${path.join(WORK, "hello.txt")}\n\nlook`);
-  assert.deepEqual(a.conv.items.filter((i) => i.kind === "user").at(-1).attachments, [{ name: "red.png", kind: "image" }, { name: "hello.txt", kind: "file" }]);
+  assert.deepEqual(u.kinds, ["text", "image", "text"]);
+  assert.equal(u.user, `[Attached: red.png]@${path.join(WORK, "hello.txt")}\n\nlook`);
+  assert.deepEqual(a.conv.items.filter((i) => i.kind === "user").at(-1).attachments, [{ name: "red.png", kind: "image", path: path.join(WORK, "red.png") }, { name: "hello.txt", kind: "file", path: path.join(WORK, "hello.txt") }]);
   n = a.mark();
   a.send({ t: "send", conv: A, text: "x", attachments: [{ path: path.join(WORK, "missing.png") }] });
   const miss = await a.waitFrom(n, (m) => m.t === "error", 2000, "missing");

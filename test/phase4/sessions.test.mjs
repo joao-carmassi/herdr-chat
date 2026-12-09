@@ -73,7 +73,7 @@ t("loadItems mapping", () => {
     user("<local-command-stdout>Compacted </local-command-stdout>"),
     user("<command-name>/model</command-name>\n<command-args>haiku</command-args>"),
     asst("s1", [{ type: "text", text: "Set model to Haiku" }], "<synthetic>"),
-    user([{ type: "image", source: { type: "base64", media_type: "image/png", data: "x" } }, { type: "text", text: "Color?" }]),
+    user([{ type: "text", text: "[Attached: red.png]" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "x" } }, { type: "text", text: "Color?" }]),
     user([{ type: "text", text: "[Request interrupted by user]" }]),
   ), 500);
   const items = loadItems(f);
@@ -85,10 +85,23 @@ t("loadItems mapping", () => {
   assert.deepEqual([items[5].pre, items[5].post], [900, 100]);
   assert.deepEqual([items[6].name, items[6].args, items[6].output, items[6].status], ["compact", "keep it", "Compacted", "done"]);
   assert.deepEqual([items[7].name, items[7].output], ["model", "Set model to Haiku"]);
-  assert.equal(items[8].attachments[0].kind, "image");
+  assert.deepEqual(items[8].attachments, [{ name: "red.png", kind: "image" }]);
+  assert.equal(items[8].text, "Color?");
   assert.equal(new Set(items.map((i) => i.id)).size, items.length);
   assert.equal(loadItems(f, 2).length, 2);
   assert.ok(items.every((i) => i.kind !== "text" || i.live === false));
+});
+
+t("loadItems turns leading @path lines into file attachments", () => {
+  const f = write("eeeeeeee-1111-2222-3333-555555555555", J(
+    user([{ type: "text", text: '@C:\\x\\notas.txt\n@"C:\\my dir\\b.md"\n\nDescribe them.' }]),
+    user("@someone said hi"),
+  ), 500);
+  const items = loadItems(f);
+  assert.deepEqual(items[0].attachments, [{ name: "notas.txt", kind: "file", path: "C:\\x\\notas.txt" }, { name: "b.md", kind: "file", path: "C:\\my dir\\b.md" }]);
+  assert.equal(items[0].text, "Describe them.");
+  assert.equal(items[1].text, "@someone said hi");
+  assert.equal(items[1].attachments, undefined);
 });
 
 t("sessionInfo reads only the tail for titles (large file)", () => {

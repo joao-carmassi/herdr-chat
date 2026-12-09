@@ -17,16 +17,18 @@ const t = async (name, fn) => { await fn(); n++; console.log("PASS", name); };
 await t("png -> image block, text last", () => {
   const p = f("red.png", Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   const { content, meta } = buildContent("Color?", [{ path: p }]);
-  assert.equal(content[0].type, "image");
-  assert.equal(content[0].source.media_type, "image/png");
-  assert.equal(content[0].source.data, Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64"));
+  assert.deepEqual(content[0], { type: "text", text: "[Attached: red.png]" });
+  assert.equal(content[1].type, "image");
+  assert.equal(content[1].source.media_type, "image/png");
+  assert.equal(content[1].source.data, Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64"));
   assert.deepEqual(content.at(-1), { type: "text", text: "Color?" });
-  assert.deepEqual(meta, [{ name: "red.png", kind: "image" }]);
+  assert.deepEqual(meta, [{ name: "red.png", kind: "image", path: p }]);
 });
 await t("jpg mime, pdf -> document block", () => {
-  assert.equal(buildContent("", [{ path: f("a.JPG", "x") }]).content[0].source.media_type, "image/jpeg");
+  assert.equal(buildContent("", [{ path: f("a.JPG", "x") }]).content[1].source.media_type, "image/jpeg");
   const { content, meta } = buildContent("Sum?", [{ path: f("tiny.pdf", "%PDF-1.4") }]);
-  assert.deepEqual(content[0], { type: "document", source: { type: "base64", media_type: "application/pdf", data: Buffer.from("%PDF-1.4").toString("base64") } });
+  assert.deepEqual(content.slice(0, 2).map((b) => b.type), ["text", "document"]);
+  assert.deepEqual(content[1], { type: "document", source: { type: "base64", media_type: "application/pdf", data: Buffer.from("%PDF-1.4").toString("base64") } });
   assert.equal(meta[0].kind, "pdf");
 });
 await t("txt -> @path before the text; spaced path -> @\"path\"", () => {
