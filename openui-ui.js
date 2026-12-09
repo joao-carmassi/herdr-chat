@@ -72,7 +72,7 @@ const SYNTAX = { keyword: "#cc7bf4", string: "#9be963", function: "#70b8ff", num
 
 // claude.ai's code block: radius 12, white 4% border, #1c1c1c, the language at the top left in sans
 // 12/17, mono 14/22.75 with syntax colors, and a 28px copy button shown while the block is hovered.
-// EditorState can't be made during render, so tokens are colored divs; a long line wraps at a token.
+// EditorState can't be made during render, so tokens are colored divs; long lines scroll sideways (claude.ai).
 function codeBlock(view, p, t) {
   const id = `code-${p.key}`;
   const lines = p.text.split("\n"); // shortcut: 400 drawn lines, one div per token; raise it if long blocks need it.
@@ -90,8 +90,8 @@ function codeBlock(view, p, t) {
   return v_flex().id(id).w_full().mt(14).relative().rounded(12).border_1().border_color("#ffffff0a").bg("#1c1c1c")
     .on_hover((h, cx) => { if (h) view.hoverCode = p.key; else if (view.hoverCode === p.key) view.hoverCode = null; cx.notify(); })
     .child(family(div(), t.sans).px(14).pt(14).text_size(12).line_height("17px").text_color("#ffffff91").child(p.lang || " "))
-    .child(mono(v_flex().w_full().p(14).text_size(14).line_height("22.75px")).children(lines.slice(0, 400).map((line) =>
-      h_flex().w_full().flex_wrap().min_h(22.75).children(codeTokens(line).map(([kind, s]) => div().whitespace_nowrap().text_color(SYNTAX[kind]).child(s)))))
+    .child(mono(v_flex().id(`${id}-body`).w_full().overflow_x_scroll().p(14).text_size(14).line_height("22.75px")).children(lines.slice(0, 400).map((line) =>
+      h_flex().flex_none().min_h(22.75).children(codeTokens(line).map(([kind, s]) => div().whitespace_nowrap().text_color(SYNTAX[kind]).child(s)))))
       .when(lines.length > 400, (el) => el.child(div().text_color(t.dim).child(`… ${lines.length - 400} more lines (Copy has them all)`))))
     .child(copy);
 }

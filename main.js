@@ -557,7 +557,8 @@ export default class Chat extends View {
       // A collapsed spacer (another conversation, a reconnect) leaves the offset past the end and
       // scroll_to_item keeps a visible end put: go to the top, then back to the end next frame.
       const o = this.scroll.offset(), v = this.scroll.viewport_size(), c = this.scroll.content_size();
-      if (o.y > 0 && o.y + v.height > c.height + 1) {
+      // Not right after a wheel: scrolling past the end leaves the offset there until the next layout clamps it.
+      if (o.y > 0 && o.y + v.height > c.height + 1 && Date.now() - (this.wheelAt ?? 0) > 500) {
         this.scroll.scroll_to_item(0);
         cx.timer.after(0, (cx) => { this.stick = true; cx.notify(); });
       }
@@ -624,7 +625,7 @@ export default class Chat extends View {
       .children(items.length
         ? [v_flex().relative().flex_1().min_h(0).w_full().child(v_flex().id("transcript").flex_1().min_h(0).w_full().items_center().px(24).pt(16).pb(8).gap(12)
           .overflow_y_scroll().track_scroll(this.scroll)
-          .on_scroll_wheel((_e, cx) => { this.userScrolled = true; this.jumped = false; cx.timer.after(0, (cx) => cx.notify()); })
+          .on_scroll_wheel((_e, cx) => { this.userScrolled = true; this.jumped = false; this.wheelAt = Date.now(); cx.timer.after(0, (cx) => cx.notify()); })
           .on_mouse_down("left", (_e, cx) => {
             this.userScrolled = true;
             if (this.menu || this.popup) { this.closeMenus(); this.popup = null; cx.notify(); }
