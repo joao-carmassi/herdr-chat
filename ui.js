@@ -104,15 +104,30 @@ export function statusOf(view) {
   return { label: s, color: s === "blocked" || s === "exited" ? t.blocked : BUSY.has(s) ? t.working : t.idle, busy: BUSY.has(s) };
 }
 
+// Until the CLI names the chat: its first prompt (claude.ai shows a title, never the folder).
+// Rows are one line: a multi-line command (a heredoc) would spill over the rows below it.
+const oneLine = (s) => (s ?? "").replace(/\s+/g, " ").trim();
+
+// Claude Code's prompt colors: ultracode in its autoAccept purple, ultrathink and ultraplan a rainbow by letter.
+const RAINBOW = ["#eb5f57", "#f58b57", "#fac35f", "#91c882", "#82aadc", "#9b82c8", "#c882b4"];
+const keyword = (tk) => h_flex().h(tk.line_height).items_center().when(tk.selected, (e) => e.bg("#ffffff33"))
+  .children(tk.token.label !== "ultracode"
+    ? [...tk.token.text].map((ch, i) => div().text_color(RAINBOW[i % RAINBOW.length]).child(ch))
+    : [div().text_color("#af87ff").child(tk.token.text)]);
+
+export function chatTitle(view, items, max) {
+  const first = items.find((i) => i.kind === "user")?.text?.replace(/\s+/g, " ").trim();
+  const title = view.conv?.title || first;
+  return title && title.length > max ? `${title.slice(0, max - 1)}…` : title;
+}
+
 export function header(view, t) {
   const accs = view.accounts;
   const active = accs?.list.find((a) => a.number === accs.active);
   const cwd = view.conv?.cwd ?? view.cwd;
   const tip = usageLine(view);
   const items = visibleItems(view.conv);
-  // Until the CLI names the chat: its first prompt (claude.ai shows a title, never the folder).
-  const first = items.find((i) => i.kind === "user")?.text?.replace(/\s+/g, " ").trim();
-  const title = view.conv?.title || (first && (first.length > 60 ? `${first.slice(0, 59)}…` : first));
+  const title = chatTitle(view, items, 60);
   return h_flex().flex_none().h(45).px(12).gap(4).items_center()
     .when(items.length > 0, (e) => e.border_b(1).border_color("#ffffff1f"))
     .child(iconButton(t, "new", "new-chat", (cx) => view.newConversation(cx), { tip: "New chat" }))
@@ -311,7 +326,7 @@ export function toolLine(view, item, t) {
       .on_click((_e, cx) => { open ? view.openTools.delete(item.id) : view.openTools.add(item.id); cx.notify(); })
       .child(status)
       .child(div().flex_none().child(item.name))
-      .child(mono(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim)).child(item.summary ?? ""))
+      .child(mono(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim)).child(oneLine(item.summary)))
       .child(icon(open ? "chevron-down" : "chevron-right", 14).text_color(t.dim))))
     .when(open && Boolean(item.output), (el) => el.child(
       mono(div().ml(30).px(12).py(10).rounded(8).bg(t.background).border_1().border_color(t.hairline)
@@ -348,7 +363,7 @@ export function permissionCard(view, item, t) {
     return h_flex().w_full().h(28).px(8).gap(8).items_center().text_size(13).text_color(t.dim)
       .child(icon(item.status === "allowed" ? "check" : "x", 14))
       .child(div().flex_none().child(`${item.tool} ${item.status}`))
-      .child(mono(div().flex_1().min_w(0).truncate().text_size(12)).child(item.summary ?? ""));
+      .child(mono(div().flex_1().min_w(0).truncate().text_size(12)).child(oneLine(item.summary)));
   }
   const card = v_flex().w_full().p(14).gap(10).rounded(12).border_1().border_color(t.border).bg(t.raised);
   const title = (text) => h_flex().gap(8).items_center()
@@ -492,7 +507,7 @@ export function inputBar(view, t, docked = false) {
   const editor = noDrag(div().id("input").cursor_text()
     .when(docked, (e) => e.flex_1().min_w(0).px(8).py(3).min_h(28))
     .when(!docked, (e) => e.w_full().px(12).pt(6).min_h(50))
-    .child(family(Textarea.new(view.input), t.sans).w_full().text_size(15).line_height("21px").text_color(t.foreground))
+    .child(family(Textarea.new(view.input).token(keyword), t.sans).w_full().text_size(15).line_height("21px").text_color(t.foreground))
     // claude.ai's inline hint after a lone "/": past the glyph (~5 px) plus 8 px, at the editor's padding.
     .when(view.input.value() === "/", (e) => e.relative().child(div().absolute().left(docked ? 21 : 25).top(docked ? 3 : 6)
       .text_size(15).line_height("21px").text_color("#ffffff74").child("Type to filter")))

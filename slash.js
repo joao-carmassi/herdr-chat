@@ -70,3 +70,18 @@ export function ago(ms, now = Date.now()) {
 
 // "42.1k" style token counts.
 export const kTokens = (n) => (n == null ? "?" : n >= 1000 ? `${(n / 1000).toFixed(n >= 10000 ? 0 : 1)}k` : String(n));
+
+// The words Claude Code colors in its prompt (its ee() matcher): whole words, any case, not in a
+// "/command" line, not part of a path, flag or URL ("/ultracode", "ultracode-x", "ultracode.md").
+// ultrareview is left out: the CLI never colors it.
+// shortcut: the CLI also skips words inside quotes, brackets and <tags>; add that if it misleads.
+export function keywordSpans(text) {
+  if (!/ultra/i.test(text ?? "") || text.startsWith("/")) return [];
+  const out = [];
+  for (const m of text.matchAll(/\b(ultracode|ultrathink|ultraplan)\b/gi)) {
+    const start = m.index, end = start + m[0].length;
+    if (/[\/\\-]/.test(text[start - 1] ?? "") || /[\/\\\-?]/.test(text[end] ?? "") || /^\.[a-z0-9]/i.test(text.slice(end, end + 2))) continue;
+    out.push({ start, end, word: m[0].toLowerCase() });
+  }
+  return out;
+}

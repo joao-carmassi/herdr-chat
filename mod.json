@@ -1,5 +1,10 @@
 {
   "place": "none",
   "title": "Claude chat",
-  "overlay": { "kind": "window", "width": 820, "height": 880 }
+  "overlay": {
+    "kind": "window",
+    "width": 820,
+    "height": 880
+  },
+  "focusable": true
 }

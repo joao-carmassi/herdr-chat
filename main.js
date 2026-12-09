@@ -2,14 +2,14 @@
 // conversation; this view owns one conversation slot ("overlay", or one per tab).
 import { View, div } from "gpui-kit";
 import { v_flex, TextareaState, InputState, ScrollHandle } from "gpui-base";
-import { theme, checking, focused, home, appHome, nextCommand, props, closeOverlay, run, pickFiles, pickFolder, settings } from "herdr";
+import { theme, checking, focused, panes, home, appHome, nextCommand, props, closeOverlay, run, pickFiles, pickFolder, settings } from "herdr";
 import { readFile, writeFile, mkdir, exists } from "fs/promises";
 import { createHash } from "crypto";
 import { SidecarClient } from "./client.js";
 import { applyEvent } from "./transcript.js";
-import { parseSlash, slashQuery, rank, resolve, mentionAt, nextMode } from "./slash.js";
+import { parseSlash, slashQuery, rank, resolve, mentionAt, nextMode, keywordSpans } from "./slash.js";
 import { POPUP_ROWS, recentsPanel, noDrag, icon } from "./menus.js";
-import { palette, header, accountsPanel, banner, emptyState, transcriptItem, statusRow, dock, visibleItems, shortCwd, COL, IMAGE } from "./ui.js";
+import { palette, header, accountsPanel, banner, emptyState, transcriptItem, statusRow, dock, visibleItems, chatTitle, shortCwd, COL, IMAGE } from "./ui.js";
 
 // The overlay keeps one slot, so ctrl-alt-c always comes back to the same chat; each tab has its own.
 function slotOf(p) {
@@ -97,6 +97,7 @@ export default class Chat extends View {
       { keystroke: "ctrl-u", action: "chat-attach", context: "HerdrComposer > Input" },
     ]);
     this.client.connect(cx);
+    this.input.focus(); // a chat window has the keyboard already; a tab gets it in render
     // Keyboard shortcuts in keys.json reach the mod as "herdr-chat:<command>".
     cx.spawn(async (cx) => {
       for (;;) {
@@ -290,6 +291,7 @@ export default class Chat extends View {
       this.closeMenus();
       this.attachments = [];
       this.act(cwd ? { t: "new", cwd } : { t: "new" });
+      this.input.focus();
     };
     if (this.conv?.busy) this.confirm = { text: "Claude is still working. Stop it and start a new chat?", ok: "New chat", run: go };
     else go();
@@ -315,6 +317,7 @@ export default class Chat extends View {
     this.closeMenus();
     this.act({ t: "resume", sessionId: s.sessionId, ...(s.cwd ? { cwd: s.cwd } : {}) });
     this.follow = this.stick = true;
+    this.input.focus();
   }
 
   addAttachments(paths) {
@@ -455,7 +458,21 @@ export default class Chat extends View {
   }
 
   // The "/" popup while the composer is "/name", the "@" popup while the cursor is in an @token.
+  // ultracode and ultrathink, colored as Claude Code colors them, are inline tokens (a Textarea has no
+  // per-range color). Rebuilt only when the words change, so plain typing keeps the caret and undo.
+  markKeywords() {
+    const s = this.input, text = s.value(), want = keywordSpans(text);
+    const have = s.tokens().map((t) => t.range).sort((a, b) => a.start - b.start);
+    if (want.length === have.length && want.every((k, i) => have[i].start === k.start && have[i].end === k.end)) return;
+    const sel = s.selected_range();
+    try {
+      s.set_value({ text, tokens: want.map((k) => ({ range: { start: k.start, end: k.end }, token: { id: `kw-${k.start}`, text: text.slice(k.start, k.end), label: k.word } })) });
+      s.set_selected_range(sel);
+    } catch {} // mid-IME, or the caret inside a word: the next change tries again
+  }
+
   onChange() {
+    this.markKeywords();
     const text = this.input.value();
     if (this.dismissed != null && text === this.dismissed) return;
     this.dismissed = null;
@@ -516,6 +533,7 @@ export default class Chat extends View {
 
   // Keys on the composer: popup navigation, Esc, input history, Shift+Tab mode, Ctrl+U attach.
   onKey(e, cx) {
+    this.claimTab();
     const k = e.keystroke;
     const p = this.popup;
     if (p && (k === "up" || k === "down")) this.movePopup(k === "up" ? -1 : 1);
@@ -541,9 +559,32 @@ export default class Chat extends View {
     cx.notify();
   }
 
+  // Herdr gives a mod pane neither its pane nor its tab: while this copy has the keyboard, the
+  // focused pane is this one.
+  claimTab() {
+    const f = focused();
+    if (f?.pane && panes().find((p) => p.pane === f.pane)?.mod === "herdr-chat") this.pane = f.pane;
+  }
+
+  // The tab follows the chat's title, as auto-title names Claude Code tabs (36 columns).
+  nameTab(name) {
+    const tab = this.pane && panes().find((p) => p.pane === this.pane)?.tab;
+    if (!tab || this.tabName === name) return;
+    this.tabName = name;
+    run("tab.rename", { id: tab, name });
+  }
+
   render(cx) {
     const t = (this.theme = palette(theme()));
     const items = visibleItems(this.conv);
+    this.nameTab(chatTitle(this, items, 36) || "Claude");
+    // Herdr hands a new chat pane the keyboard after init (focus() there is lost), and says so
+    // only through focused(): the first render that finds a chat pane focused puts it in the composer.
+    const f = focused();
+    if (f?.pane !== this.seenPane) {
+      this.seenPane = f?.pane;
+      if (f?.pane && panes().find((p) => p.pane === f.pane)?.mod === "herdr-chat") { this.pane = f.pane; run("pane.focus", { pane: f.pane }); cx.timer.after(100, () => this.input.focus()); }
+    }
     this.loadThumbs([...this.attachments.map((a) => a.path), ...items.flatMap((i) => (i.attachments ?? []).filter((a) => a.kind === "image").map((a) => a.path))], cx);
     // Asked here, not on the event, so the request meets this frame's layout (a fresh
     // snapshot replaces the empty state, and the scroll area did not exist before).

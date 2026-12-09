@@ -7,7 +7,7 @@ function __ROOT() { return __f(new URL("../../", import.meta.url)).split(String.
 const ROOT = __ROOT(); // repo root = the mod folder
 
 const MOD = ROOT;
-const { parseSlash, slashQuery, rank, resolve, mentionAt, nextMode, ago, kTokens, score } = await import(pathToFileURL(`${MOD}/slash.js`).href);
+const { parseSlash, slashQuery, rank, resolve, mentionAt, nextMode, ago, kTokens, score, keywordSpans } = await import(pathToFileURL(`${MOD}/slash.js`).href);
 
 // parseSlash
 assert.deepEqual(parseSlash("/model  haiku "), { name: "model", args: "haiku" });
@@ -96,5 +96,13 @@ if (fs.existsSync(fixture) && fs.existsSync(commandsJs)) {
   assert.equal(rank(list, "compact")[0].name, "compact");
   assert.ok(list.filter((e) => e.ui).every((e) => ["model", "effort", "resume", "exit", "add-dir", "output-style", "attach"].includes(e.ui)));
 }
+
+// keywordSpans: the CLI's colored words, whole words only, never in a /command line or a path
+assert.deepEqual(keywordSpans("do it ultracode please"), [{ start: 6, end: 15, word: "ultracode" }]);
+assert.deepEqual(keywordSpans("UltraThink, then ultracode").map((k) => k.word), ["ultrathink", "ultracode"]);
+for (const none of ["/model ultracode", "ultracodes", "see /ultracode", "ultracode-x", "ultracode.md", "ultracode?", "ultrareview", "", null])
+  assert.deepEqual(keywordSpans(none), [], String(none));
+assert.equal(keywordSpans("ultracode.").length, 1);
+assert.deepEqual(keywordSpans("ultraplan it").map((k) => k.word), ["ultraplan"]);
 
 console.log("slash tests passed");
